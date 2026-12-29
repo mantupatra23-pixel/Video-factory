@@ -1,5 +1,6 @@
 import os
 import json
+import httpx
 import edge_tts
 from fastapi import FastAPI, BackgroundTasks
 from fastapi.middleware.cors import CORSMiddleware
@@ -24,7 +25,8 @@ supabase: Client = create_client(
     os.getenv("SUPABASE_URL"),
     os.getenv("SUPABASE_SERVICE_KEY")
 )
-groq_client = Groq(api_key=os.getenv("GROQ_API_KEY"))
+groq_client = Groq(api_key=os.getenv("GROQ_API_KEY")) if os.getenv("GROQ_API_KEY") else None
+GEMINI_API_KEY = os.getenv("GEMINI_API_KEY")
 
 
 class StartJobRequest(BaseModel):
@@ -49,6 +51,42 @@ def log_agent(job_id: str, num: int, name: str, status: str, message: str):
     }).execute()
 
 
+async def generate_script_json(prompt: str) -> dict:
+    # 1. Try Gemini API first (fast & reliable JSON output)
+    if GEMINI_API_KEY:
+        for model in ["gemini-2.5-flash", "gemini-2.0-flash"]:
+            try:
+                url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={GEMINI_API_KEY}"
+                payload = {
+                    "contents": [{"parts": [{"text": prompt}]}],
+                    "generationConfig": {"responseMimeType": "application/json", "temperature": 0.7}
+                }
+                async with httpx.AsyncClient(timeout=30) as client:
+                    r = await client.post(url, json=payload)
+                    if r.status_code == 200:
+                        text = r.json()["candidates"][0]["content"]["parts"][0]["text"]
+                        return json.loads(text)
+            except Exception:
+                continue
+
+    # 2. Fallback to Groq (auto-pick first available model)
+    if groq_client:
+        models = [m.id for m in groq_client.models.list().data if "whisper" not in m.id.lower() and "guard" not in m.id.lower()]
+        for model_id in models[:3]:
+            try:
+                chat = groq_client.chat.completions.create(
+                    model=model_id,
+                    messages=[{"role": "user", "content": prompt}],
+                    response_format={"type": "json_object"},
+                    temperature=0.7
+                )
+                return json.loads(chat.choices[0].message.content)
+            except Exception:
+                continue
+
+    raise RuntimeError("Na Gemini API chali aur na Groq. Render Environment mein GEMINI_API_KEY check karein.")
+
+
 async def run_agent_1_and_2(job_id: str, topic: str, niche: str):
     try:
         # AGENT 1: Script, SEO & Dynamic Dress/Background Prompt
@@ -66,13 +104,7 @@ async def run_agent_1_and_2(job_id: str, topic: str, niche: str):
         - "seo_hashtags": 6 relevant viral hashtags.
         """
 
-        chat = groq_client.chat.completions.create(
-            model="llama-3.1-8b-instant",
-            messages=[{"role": "user", "content": prompt}],
-            response_format={"type": "json_object"},
-            temperature=0.7
-        )
-        data = json.loads(chat.choices[0].message.content)
+        data = await generate_script_json(prompt)
 
         supabase.table("video_jobs").update({
             "script_text": data["script"],
@@ -107,9 +139,9 @@ async def run_agent_1_and_2(job_id: str, topic: str, niche: str):
             f.write(submaker.generate_subs())
 
         with open(audio_path, "rb") as f:
-            supabase.storage.from_("factory-outputs").upload(f"{job_id}/voice.mp3", f, {"content-type": "audio/mpeg"})
+            supabase.storage.from_("factory-outputs").upload(f"{job_id}/voice.mp3", f, {"content-type": "audio/mpeg", "upsert": "true"})
         with open(srt_path, "rb") as f:
-            supabase.storage.from_("factory-outputs").upload(f"{job_id}/subs.srt", f, {"content-type": "text/plain"})
+            supabase.storage.from_("factory-outputs").upload(f"{job_id}/subs.srt", f, {"content-type": "text/plain", "upsert": "true"})
 
         audio_url = supabase.storage.from_("factory-outputs").get_public_url(f"{job_id}/voice.mp3")
         srt_url = supabase.storage.from_("factory-outputs").get_public_url(f"{job_id}/subs.srt")
