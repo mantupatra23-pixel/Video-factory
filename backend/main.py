@@ -67,7 +67,7 @@ async def run_agent_1_and_2(job_id: str, topic: str, niche: str):
         """
 
         chat = groq_client.chat.completions.create(
-            model="llama-3.3-70b-versatile",
+            model="llama-3.1-8b-instant",
             messages=[{"role": "user", "content": prompt}],
             response_format={"type": "json_object"},
             temperature=0.7
