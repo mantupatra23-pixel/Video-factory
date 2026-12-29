@@ -132,11 +132,11 @@ async def run_agent_1_and_2(job_id: str, topic: str, niche: str):
             async for chunk in communicate.stream():
                 if chunk["type"] == "audio":
                     f.write(chunk["data"])
-                elif chunk["type"] == "WordBoundary":
-                    submaker.create_sub((chunk["offset"], chunk["duration"]), chunk["text"])
+                elif chunk["type"] in ("WordBoundary", "SentenceBoundary"):
+                    submaker.feed(chunk)
 
         with open(srt_path, "w", encoding="utf-8") as f:
-            f.write(submaker.generate_subs())
+            f.write(submaker.get_srt())
 
         with open(audio_path, "rb") as f:
             supabase.storage.from_("factory-outputs").upload(f"{job_id}/voice.mp3", f, {"content-type": "audio/mpeg", "upsert": "true"})
